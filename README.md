@@ -48,6 +48,15 @@ repos.getOwner('path/to/file.js'); // => array of owner strings, e.g. ['@noahm']
 
 ## CHANGELOG
 
+### 5.1.2
+
+- Security: matching stays fast on crafted patterns such as `*a*a*a*a*a*a*a*a*a*a*a*a*b`.
+- Patterns with more than two `**` segments never match, since matching them can take minutes on deep paths.
+- `[abc]` in a pattern is a character class, as in gitignore.
+- `?` and `a**b` match as in gitignore.
+- `/*` matches an absolute path passed to `getOwner`.
+- Version 6.0.0 fixes both slowdowns completely and follows GitHub's and GitLab's own matching rules.
+
 ### 5.0.0
 
 - Much-improved performance

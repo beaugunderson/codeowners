@@ -7,8 +7,18 @@ const isDirectory = require('is-directory');
 const path = require('path');
 const trueCasePath = require('true-case-path');
 
+// ignore's regexes slow down polynomially in the number of `**` segments: three of them take
+// minutes on a deep path. Patterns with more than two never match.
+const MAX_GLOBSTARS = 2;
+
 function ownerMatcher(pathString) {
-  const matcher = ignore().add(pathString);
+  const globstars = pathString.split('/').filter((segment) => /^\*{2,}$/.test(segment)).length;
+
+  if (globstars > MAX_GLOBSTARS) {
+    return () => false;
+  }
+
+  const matcher = ignore({ allowRelativePaths: true }).add(pathString);
   return matcher.ignores.bind(matcher);
 }
 
