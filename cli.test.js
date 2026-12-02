@@ -48,7 +48,7 @@ const PROJECT = {
   'tests/index.js': '',
   'build/out.js': '',
   'node_modules/dep/index.js': '',
-  '.gitignore': 'build/\n',
+  '.gitignore': 'build/\nnode_modules/\n',
 };
 
 describe('help', () => {
