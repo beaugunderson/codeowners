@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "target": "es2023",
+    "module": "nodenext",
+    "types": ["node"]
+  },
+  "include": ["codeowners.js", "cli.js", "codeowners.d.ts"]
+}

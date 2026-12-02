@@ -1,0 +1,2 @@
+# Wait a week before installing a new release, so a compromised publish has time to be caught.
+minimumReleaseAge: 10080
