@@ -58,15 +58,51 @@ function printable(text) {
 }
 
 /**
+ * The absolute path of git from PATH, skipping relative entries. Spawning a bare `git` would let
+ * the audited repository supply its own: Windows looks in the working directory first, and a
+ * relative PATH entry such as `.` does the same anywhere.
+ */
+function findGit() {
+  // only git.exe on Windows: a .cmd or .bat needs a shell to run
+  /* istanbul ignore next */
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+
+  for (const directory of (process.env.PATH || '').split(path.delimiter)) {
+    if (!path.isAbsolute(directory)) {
+      continue;
+    }
+
+    const candidate = path.join(directory, name);
+
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // not here; keep looking
+    }
+  }
+
+  return null;
+}
+
+/**
  * Files git knows about (tracked, plus untracked files not ignored), relative to `cwd`, or null
- * when `cwd` is not inside a git work tree.
+ * when git is not installed or `cwd` is not inside a git work tree.
  * @param {string} cwd
  */
 function gitFiles(cwd) {
+  const git = findGit();
+
+  if (!git) {
+    return null;
+  }
+
   try {
     // core.fsmonitor can name a command to run; a repository being audited must not run code
     const output = execFileSync(
-      'git',
+      git,
       [
         '-c',
         'core.fsmonitor=false',

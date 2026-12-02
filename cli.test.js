@@ -181,6 +181,57 @@ describe('audit', () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'does not run a git program from the audited repository',
+    () => {
+      const root = makeTree({ CODEOWNERS: '* @a\n', 'a.js': '' });
+      const marker = path.join(root, 'pwned');
+      git(root, 'init');
+      fs.writeFileSync(path.join(root, 'git'), `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, {
+        mode: 0o755,
+      });
+
+      const originalPath = process.env.PATH;
+      process.env.PATH = `.${path.delimiter}${originalPath}`;
+
+      try {
+        // a positive control: a bare `git` resolves to the planted program
+        execFileSync('git', ['status'], { cwd: root, stdio: 'ignore' });
+        expect(fs.existsSync(marker)).toBe(true);
+        fs.rmSync(marker);
+
+        expect(run(root, 'audit', '-w', '0').stdout).toContain('a.js    @a');
+        expect(fs.existsSync(marker)).toBe(false);
+      } finally {
+        process.env.PATH = originalPath;
+      }
+    },
+  );
+
+  it('walks the filesystem when git is not on PATH', () => {
+    const root = makeTree({ CODEOWNERS: '* @a\n', 'a.js': '', 'ignored.js': '' });
+    git(root, 'init');
+    fs.writeFileSync(path.join(root, '.gitignore'), 'ignored.js\n');
+
+    const originalPath = process.env.PATH;
+    process.env.PATH = path.join(root, 'no-such-directory');
+
+    try {
+      expect(run(root, 'audit', '-u', '-w', '0').stdout).toBe('');
+      expect(run(root, 'audit', '-w', '0').stdout).toContain('ignored.js    @a');
+
+      // a directory named git is not the program
+      fs.mkdirSync(path.join(root, 'bin', 'git'), { recursive: true });
+      process.env.PATH = path.join(root, 'bin');
+      expect(run(root, 'audit', '-w', '0').stdout).toContain('ignored.js    @a');
+
+      delete process.env.PATH;
+      expect(run(root, 'audit', '-w', '0').stdout).toContain('ignored.js    @a');
+    } finally {
+      process.env.PATH = originalPath;
+    }
+  });
+
   it.each(['abc', '-1', '1.5'])('rejects --width %s', (width) => {
     const result = run(process.cwd(), 'audit', `--width=${width}`);
     expect(result.code).toBe(1);
