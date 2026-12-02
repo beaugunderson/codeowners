@@ -1,151 +1,260 @@
 #!/usr/bin/env node
-
-/* eslint-disable no-console */
 // @ts-check
 
-const findUp = require('find-up');
-const fs = require('fs');
-const ignore = require('ignore');
-const intersection = require('lodash.intersection');
-const padEnd = require('lodash.padend');
-const path = require('path');
-const program = require('commander');
-const { walkStream } = require('@nodelib/fs.walk');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseArgs } = require('node:util');
 
 const Codeowners = require('./codeowners.js');
 
-const rootPath = process.cwd();
+const SKIPPED_DIRECTORIES = new Set(['node_modules', '.git', '.cache']);
 
-const gitignorePath = findUp.sync('.gitignore', { cwd: rootPath });
-const gitignoreMatcher = ignore();
+const HELP = `Usage: codeowners <command> [options]
 
-if (gitignorePath) {
-  gitignoreMatcher.add(fs.readFileSync(gitignorePath).toString());
+Commands:
+  audit                  list the owners for all files
+  verify <path> <users...>
+                         verify users/teams own a specific path
+  list <path>            list users/teams that own a specific path
+
+Options:
+  -c, --codeowners-filename <name>  CODEOWNERS filename (default: CODEOWNERS)
+  -d, --dialect <github|gitlab>     CODEOWNERS syntax (default: detected)
+  -h, --help                        show this help
+
+audit options:
+  -u, --unowned                     unowned files only
+  -w, --width <columns>             filename column width (default: 32)
+  -i, --include-ignored             include files ignored by git
+`;
+
+const COMMON_OPTIONS = /** @type {const} */ ({
+  'codeowners-filename': { type: 'string', short: 'c', default: 'CODEOWNERS' },
+  dialect: { type: 'string', short: 'd' },
+  help: { type: 'boolean', short: 'h' },
+});
+
+const AUDIT_OPTIONS = /** @type {const} */ ({
+  ...COMMON_OPTIONS,
+  unowned: { type: 'boolean', short: 'u' },
+  width: { type: 'string', short: 'w', default: '32' },
+  'include-ignored': { type: 'boolean', short: 'i' },
+});
+
+/**
+ * Filenames and owners come from the repository, so control characters (terminal escape
+ * sequences, carriage returns) are escaped before printing.
+ * @param {string} text
+ */
+function printable(text) {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (char) => {
+    if (char === '\r') {
+      return '\\r';
+    }
+    return `\\x${char.charCodeAt(0).toString(16).padStart(2, '0')}`;
+  });
 }
 
-program
-  .command('audit')
-  .description('list the owners for all files')
-  .option('-u, --unowned', 'unowned files only')
-  .option('-w, --width <columns>', 'how much should filenames be padded?', '32')
-  .option(
-    '-c, --codeowners-filename <codeowners_filename>',
-    'specify CODEOWNERS filename',
-    'CODEOWNERS'
-  )
-  .action((options) => {
-    let codeowners;
+/**
+ * Files git knows about (tracked, plus untracked files not ignored), relative to `cwd`, or null
+ * when `cwd` is not inside a git work tree.
+ * @param {string} cwd
+ */
+function gitFiles(cwd) {
+  try {
+    // core.fsmonitor can name a command to run; a repository being audited must not run code
+    const output = execFileSync(
+      'git',
+      [
+        '-c',
+        'core.fsmonitor=false',
+        'ls-files',
+        '-z',
+        '--cached',
+        '--others',
+        '--exclude-standard',
+      ],
+      {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: 1024 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    return [...new Set(output.split('\0').filter(Boolean))];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every file under `root`, skipping node_modules, .git and .cache. Symlinks are listed, not
+ * followed.
+ * @param {string} root
+ */
+function walkFiles(root) {
+  const files = [];
+  const pending = [''];
+
+  while (pending.length) {
+    const relative = /** @type {string} */ (pending.pop());
+    let entries;
 
     try {
-      codeowners = new Codeowners(rootPath, options.codeownersFilename);
-    } catch (e) {
-      console.error(e.message);
-      process.exit(1);
+      entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true });
+    } catch {
+      continue;
     }
 
-    const padding = parseInt(options.width, 10);
+    for (const entry of entries) {
+      const child = relative ? path.join(relative, entry.name) : entry.name;
 
-    const stream = walkStream(rootPath, {
-      deepFilter: (entry) => {
-        const split = entry.path.split(path.sep);
-        return (
-          !split.includes('node_modules') && !split.includes('.git') && !split.includes('.cache')
-        );
-      },
-      errorFilter: (error) =>
-        error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'EPERM',
-    });
-
-    stream.on('data', (file) => {
-      const relative = path
-        .relative(codeowners.codeownersDirectory, file.path)
-        .replace(/(\r)/g, '\\r');
-
-      const owners = codeowners.getOwner(relative);
-
-      if (options.unowned) {
-        if (!owners.length) {
-          console.log(relative);
+      if (entry.isDirectory()) {
+        if (!SKIPPED_DIRECTORIES.has(entry.name)) {
+          pending.push(child);
         }
       } else {
-        console.log(
-          `${padEnd(relative, padding)}    ${owners.length ? owners.join(' ') : 'nobody'}`
-        );
+        files.push(child);
       }
-    });
-
-    stream.on('error', (err) => {
-      console.error(err);
-    });
-  });
-
-program
-  .command('verify <path> <users...>')
-  .description('verify users/teams own a specific path')
-  .option(
-    '-c, --codeowners-filename <codeowners_filename>',
-    'specify CODEOWNERS filename',
-    'CODEOWNERS'
-  )
-  .action((checkPath, users, options) => {
-    let codeowners;
-
-    // instantiate new Codeowners obj
-    try {
-      codeowners = new Codeowners(rootPath, options.codeownersFilename);
-    } catch (e) {
-      console.error(e.message);
-      process.exit(1);
     }
+  }
 
-    // call getOwner() on `path`
-    const owners = codeowners.getOwner(checkPath);
-
-    // check if any `users` are in the results of getOwner()
-    const verifiedOwners = intersection(users, owners);
-
-    // if verifiedOwners is empty, exit with error
-    if (verifiedOwners.length < 1) {
-      console.error(`None of the users/teams specified own the path ${checkPath}`);
-      process.exit(1);
-    }
-
-    // print owners
-    for (const currOwner of verifiedOwners) {
-      console.log(`${checkPath}    ${currOwner}`);
-    }
-  });
-
-program
-  .command('list <path>')
-  .description('list users/teams that own a specific path')
-  .option(
-    '-c, --codeowners-filename <codeowners_filename>',
-    'specify CODEOWNERS filename',
-    'CODEOWNERS'
-  )
-  .action((checkPath, options) => {
-    let codeowners;
-
-    // instantiate new Codeowners obj
-    try {
-      codeowners = new Codeowners(rootPath, options.codeownersFilename);
-    } catch (e) {
-      console.error(e.message);
-      process.exit(1);
-    }
-
-    // call getOwner() on `path`
-    const owners = codeowners.getOwner(checkPath);
-
-    // print owners
-    for (const currOwner of owners) {
-      console.log(`${currOwner}`);
-    }
-  })
-
-if (!process.argv.slice(2).length) {
-  program.outputHelp();
+  return files;
 }
 
-program.parse(process.argv);
+/**
+ * @param {string[]} args
+ * @param {any} options
+ * @returns {{values: any, positionals: string[]}}
+ */
+function parse(args, options) {
+  return parseArgs({ args, options, allowPositionals: true, strict: true });
+}
+
+/**
+ * @param {{values: any}} parsed
+ * @param {string} cwd
+ */
+function load(parsed, cwd) {
+  return new Codeowners(cwd, parsed.values['codeowners-filename'], {
+    dialect: parsed.values.dialect,
+  });
+}
+
+/**
+ * Runs the CLI and returns its exit code.
+ * @param {string[]} argv arguments after the executable and script
+ * @param {{cwd?: string, stdout?: (line: string) => void, stderr?: (line: string) => void}} [io]
+ */
+function main(argv, io = {}) {
+  const cwd = io.cwd || process.cwd();
+  const out = io.stdout || ((line) => process.stdout.write(`${line}\n`));
+  const err = io.stderr || ((line) => process.stderr.write(`${line}\n`));
+
+  const [command, ...args] = argv;
+
+  if (!command || command === '-h' || command === '--help' || command === 'help') {
+    out(HELP);
+    return 0;
+  }
+
+  try {
+    if (command === 'audit') {
+      const parsed = parse(args, AUDIT_OPTIONS);
+
+      if (parsed.values.help) {
+        out(HELP);
+        return 0;
+      }
+
+      if (parsed.positionals.length) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
+      }
+
+      const padding = Number(parsed.values.width);
+
+      if (!Number.isInteger(padding) || padding < 0) {
+        throw new Error(`--width must be a non-negative integer, got: ${parsed.values.width}`);
+      }
+
+      const codeowners = load(parsed, cwd);
+
+      const files = (!parsed.values['include-ignored'] && gitFiles(cwd)) || walkFiles(cwd);
+
+      const relativeFiles = files
+        .map((file) => path.relative(codeowners.codeownersDirectory, path.join(cwd, file)))
+        .sort();
+
+      for (const file of relativeFiles) {
+        const owners = codeowners.getOwner(file);
+        const name = printable(file.split(path.sep).join('/'));
+
+        if (parsed.values.unowned) {
+          if (!owners.length) {
+            out(name);
+          }
+        } else {
+          out(
+            `${name.padEnd(padding)}    ${owners.length ? printable(owners.join(' ')) : 'nobody'}`,
+          );
+        }
+      }
+
+      return 0;
+    }
+
+    if (command === 'verify') {
+      const parsed = parse(args, COMMON_OPTIONS);
+      const [checkPath, ...users] = parsed.positionals;
+
+      if (!checkPath || !users.length) {
+        throw new Error('Usage: codeowners verify <path> <users...>');
+      }
+
+      const owners = load(parsed, cwd).getOwner(checkPath);
+      const verified = users.filter((user) => owners.includes(user));
+
+      if (!verified.length) {
+        err(`None of the users/teams specified own the path ${printable(checkPath)}`);
+        return 1;
+      }
+
+      for (const owner of verified) {
+        out(`${printable(checkPath)}    ${printable(owner)}`);
+      }
+
+      return 0;
+    }
+
+    if (command === 'list') {
+      const parsed = parse(args, COMMON_OPTIONS);
+      const [checkPath] = parsed.positionals;
+
+      if (!checkPath || parsed.positionals.length > 1) {
+        throw new Error('Usage: codeowners list <path>');
+      }
+
+      for (const owner of load(parsed, cwd).getOwner(checkPath)) {
+        out(printable(owner));
+      }
+
+      return 0;
+    }
+
+    err(`Unknown command: ${printable(command)}\n\n${HELP}`);
+    return 1;
+  } catch (error) {
+    err(printable(/** @type {Error} */ (error).message));
+    return 1;
+  }
+}
+
+module.exports = { main, printable };
+
+// runs in a child process in the "the executable" test, which coverage does not see
+/* istanbul ignore if */
+if (require.main === module) {
+  process.exitCode = main(process.argv.slice(2));
+}
