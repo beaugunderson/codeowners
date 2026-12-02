@@ -115,6 +115,7 @@ pnpm bench       # getOwner over 2,000 rules and 200,000 paths
 - `audit` lists files only, sorted, and escapes control characters in file names and owners.
 - `audit` lists symlinks instead of following them.
 - `audit` runs with git's `core.fsmonitor` disabled, so an audited repository cannot run commands.
+- `audit` runs git from an absolute path on `PATH`, so a `git` program inside the audited repository is never run.
 - New `list` command prints the owners of a path.
 - New `Codeowners.parse()` parses CODEOWNERS contents without the filesystem.
 - New `-d, --dialect` option and `dialect` library option.
